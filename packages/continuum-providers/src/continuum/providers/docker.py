@@ -16,6 +16,7 @@ import asyncio
 import json
 import os
 import shlex
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
@@ -37,6 +38,10 @@ from .local import PipeChannel
 
 DOCKER_BIN = os.environ.get("CONTINUUM_DOCKER_BIN", "docker")
 LABEL = "dev.continuum.instance"
+
+
+def _container_name(instance_id: str) -> str:
+    return f"continuum-{instance_id}"
 
 
 async def _run(*args: str, check: bool = True, stdin: bytes | None = None) -> ExecResult:
@@ -112,12 +117,18 @@ class DockerProvider(Provider):
         image = spec.runtime.image
         await _run("pull", "--quiet", image, check=False)
 
+        # Instance ids are reused across test runs and across a crashed run's
+        # leftovers (destroy() may never have gotten to run). --name conflicts
+        # are otherwise fatal, so clear the name the way destroy() would.
+        name = _container_name(instance_id)
+        await _run("rm", "--force", "--volumes", name, check=False)
+
         args = [
             "create",
             "--label",
             f"{LABEL}={instance_id}",
             "--name",
-            f"continuum-{instance_id}",
+            name,
             "--workdir",
             spec.runtime.workdir,
             "--memory",
@@ -160,7 +171,9 @@ class DockerProvider(Provider):
         await _run("start", handle["container"])
 
     async def stop(self, handle: Handle) -> None:
-        await _run("stop", "--time", "5", handle["container"], check=False)
+        # --time is a deprecated alias for --timeout on current docker CLIs;
+        # use the name that will still exist next release.
+        await _run("stop", "--timeout", "5", handle["container"], check=False)
 
     async def destroy(self, handle: Handle) -> None:
         """Idempotent -- ``--force`` plus unchecked exit covers 'already gone'."""
@@ -195,7 +208,11 @@ class DockerProvider(Provider):
             *argv,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            # PipeChannel only ever reads stdout. A PIPE here that nobody
+            # drains fills its OS buffer and deadlocks the supervisor the
+            # moment it writes more than ~64KB of stderr; local.py's
+            # open_channel avoids exactly this by inheriting stderr instead.
+            stderr=sys.stderr,
         )
         return PipeChannel(proc)
 
@@ -225,6 +242,11 @@ class DockerProvider(Provider):
                 tar.add(payload, arcname=name)
             dest_dir = str(Path(path).parent) or "/"
             await _run("cp", "--", str(tar_path), f"{handle['container']}:/tmp/.ctm-put.tar")
+            # tar -C refuses to extract into a directory that doesn't exist yet,
+            # and unlike the workdir itself (which docker create/start
+            # materialises), a nested destination has no reason to already be
+            # there -- local.py's put_file makes the same guarantee via mkdir.
+            await _run("exec", handle["container"], "mkdir", "-p", dest_dir)
             await _run(
                 "exec",
                 handle["container"],
@@ -236,12 +258,24 @@ class DockerProvider(Provider):
             )
 
     async def get_file(self, handle: Handle, path: str) -> bytes:
-        result = await _run(
-            "exec", handle["container"], "cat", self._abs(handle, path), check=False
+        # Deliberately bypasses _run(): its ExecResult.stdout is str, decoded
+        # with errors="replace", which is lossy for anything that is not
+        # clean UTF-8. The interface promises bytes and local.py hands back
+        # exact bytes via read_bytes() -- this needs to match, not just work
+        # for the text fixtures the conformance suite happens to use.
+        proc = await asyncio.create_subprocess_exec(
+            DOCKER_BIN,
+            "exec",
+            handle["container"],
+            "cat",
+            self._abs(handle, path),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
-        if not result.ok:
+        out, err = await proc.communicate()
+        if proc.returncode != 0:
             raise ProviderError(f"no such file in container: {path}")
-        return result.stdout.encode()
+        return out
 
     # -- tier-2 continuity -----------------------------------------------
 
@@ -274,12 +308,16 @@ class DockerProvider(Provider):
         tag = meta.get("image_tag") or _parse_loaded_tag(load.stdout)
         if not tag:
             raise ProviderError(f"could not determine image tag from: {load.stdout.strip()}")
+        # See create(): the restored instance_id can just as easily collide
+        # with a leftover container name.
+        name = _container_name(instance_id)
+        await _run("rm", "--force", "--volumes", name, check=False)
         result = await _run(
             "create",
             "--label",
             f"{LABEL}={instance_id}",
             "--name",
-            f"continuum-{instance_id}",
+            name,
             "--workdir",
             meta.get("workdir", "/work"),
             "--interactive",
