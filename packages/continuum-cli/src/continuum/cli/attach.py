@@ -17,6 +17,7 @@ import contextlib
 import json
 import sys
 from typing import Any
+from urllib.parse import quote
 
 from rich.console import Console
 from rich.text import Text
@@ -104,6 +105,7 @@ class AttachClient:
         last_seq: int = 0,
         console: Console | None = None,
         drive: bool = True,
+        token: str | None = None,
     ) -> None:
         self.url = url.rstrip("/")
         self.session_id = session_id
@@ -111,6 +113,7 @@ class AttachClient:
         self.last_seq = last_seq
         self.console = console or Console()
         self.drive = drive
+        self.token = token
         self.lease_token: int | None = None
         self.holder: str | None = None
 
@@ -118,10 +121,16 @@ class AttachClient:
     def ws_url(self) -> str:
         scheme = "wss" if self.url.startswith("https") else "ws"
         host = self.url.split("://", 1)[-1]
-        return (
+        url = (
             f"{scheme}://{host}/v1/sessions/{self.session_id}/attach"
             f"?device={self.device}&last_seq={self.last_seq}"
         )
+        if self.token:
+            # A WebSocket handshake has no body and browsers cannot set
+            # headers on it, so the token travels in the query string here too
+            # -- matching how the control plane accepts it.
+            url += f"&token={quote(self.token)}"
+        return url
 
     async def run(self, *, follow_input: bool = True) -> None:
         """Attach, with automatic reconnect from the last sequence seen.

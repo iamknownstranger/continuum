@@ -246,7 +246,15 @@ def test_a_committed_secret_is_refused_at_the_api(client):
 
 
 def test_the_phone_client_is_served(client):
+    """Assert on something only the REAL page has.
+
+    The previous version checked for "Continuum", which the not-bundled
+    placeholder also contains -- so it passed for months while the server
+    served a stub and the phone client was unreachable.
+    """
     page = client.get("/")
     assert page.status_code == 200
-    assert "Continuum" in page.text
+    assert "Web client not bundled" not in page.text
+    assert 'id="pairing"' in page.text, "the real PWA markup should be served"
+    assert "continuum.deviceToken" in page.text
     assert client.get("/manifest.webmanifest").status_code == 200

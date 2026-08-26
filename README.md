@@ -55,8 +55,11 @@ uv run continuum attach ses_01m0y1hcv3_dabzyy --server http://<host>:8080
 …or open `http://<host>:8080/` on your phone, pick the session, and tap **Take
 over**. You get the whole transcript replayed, then the live tail.
 
-> `continuum serve` has **no authentication** in this build. Bind it to
-> localhost, or put it behind a tunnel or reverse proxy you trust.
+> `continuum serve` has **no authentication by default** -- the right thing for
+> local dev. Set `--auth-token` / `CONTINUUM_AUTH_TOKEN` (or bind to localhost,
+> or put a trusted proxy in front of it) before exposing it to a network you
+> don't trust. With a token set, every `--server`/`-s` client needs the same
+> value via `--token` / `CONTINUUM_TOKEN`.
 
 ### When your phone can't reach your laptop
 
@@ -82,6 +85,25 @@ aloud.
 > read session transcripts and your input. Run your own, on a host you already
 > trust. End-to-end encryption between device and control plane is not
 > implemented.
+
+---
+
+## Running it on real infrastructure
+
+`deploy/` has an image, a compose stack (control plane + relay + Caddy for
+automatic TLS), and Terraform for a single AWS box sized to run for months on
+$100 of credits — roughly **$18/month**, with a budget alarm wired in.
+
+```bash
+cd deploy/terraform && cp terraform.tfvars.example terraform.tfvars
+terraform init && terraform apply
+```
+
+See **[docs/aws.md](docs/aws.md)** for the cost breakdown, the two topologies
+(control plane on AWS vs. relay on AWS with the control plane on your laptop),
+and an honest account of what is and isn't secured.
+
+Set `CONTINUUM_AUTH_TOKEN` before anything faces a network you don't trust.
 
 ---
 
@@ -291,9 +313,12 @@ when not.
 
 Being explicit, because the gap between the architecture and this build matters:
 
-- **No authentication on the control plane.** `continuum serve` trusts whoever
-  reaches it. The relay authenticates hosts (shared token) and devices (paired
-  tokens); the control plane behind it does not.
+- **No authentication by default.** `continuum serve` trusts whoever reaches
+  it unless `--auth-token` / `CONTINUUM_AUTH_TOKEN` is set, in which case every
+  `/v1/*` request (REST and the attach WebSocket) needs a matching bearer
+  token. The relay separately authenticates hosts (shared token) and devices
+  (paired tokens); the two mechanisms are independent and a deployment can use
+  either or both.
 - **The relay is not end-to-end encrypted.** It can read everything it forwards.
 - **Egress allowlists are not enforced** — they need a filtering proxy. `deny`
   with an empty allowlist *is* enforced on Docker. `plan` says which you get.
