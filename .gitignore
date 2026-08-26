@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+uv.lock
+
+# Continuum local state -- machine-specific, never committed.
+.continuum/
+*.continuum-bundle
+
+# The lockfile IS committed; see docs/lockfile.md
+!continuum.lock
+
+node_modules/
+.DS_Store

@@ -1,0 +1,14 @@
+{
+  "continuum_version": "0.1.0",
+  "environment": "smoke",
+  "image": {
+    "ref": "python:3.11-slim"
+  },
+  "lock_version": 1,
+  "models": [],
+  "provider": "local",
+  "provider_version": "0.1.0",
+  "resolved_at": "2026-08-26T03:19:48+00:00",
+  "spec_digest": "sha256:96686ac8024987e5bfb10e44c87a488b95eb4abe6cdfcd69fb4b1134e2e2e8b8",
+  "tools": []
+}

@@ -1,0 +1,63 @@
+# A worker that gets a copy of a repository and a model, and nothing else.
+#
+#   continuum plan --provider docker
+#   continuum apply --provider docker
+#   continuum run "find the slowest test and explain why" --server http://127.0.0.1:8080 -d
+#
+# Note what `plan` tells you before you rely on it: the egress allowlist below
+# is NOT enforced in this build (it needs a filtering proxy). Delete the `allow`
+# list to get real isolation via --network none.
+apiVersion: continuum.dev/v1alpha1
+kind: Environment
+metadata:
+  name: repo-worker
+  labels:
+    team: platform
+
+spec:
+  runtime:
+    image: python:3.11-slim
+    workdir: /work
+    resources:
+      cpu: 2
+      memory: 4Gi
+      disk: 20Gi
+    env:
+      PYTHONUNBUFFERED: "1"
+
+  workspace:
+    - git: {url: ., ref: HEAD, path: /work}
+
+  network:
+    egress: deny
+    allow: [pypi.org, github.com]
+
+  # References only. This file is committed.
+  secrets:
+    - {name: GH_TOKEN, from: 'env://GH_TOKEN'}
+
+  # Declared and locked; launching them inside the sandbox is not wired up yet.
+  tools:
+    mcp:
+      - name: fs
+        command: [uvx, mcp-server-filesystem, /work]
+
+  # The agent asks for a role; this decides what answers it. Swapping the
+  # planner for an on-prem model is an edit here, not a code change.
+  models:
+    planner:
+      provider: anthropic
+      model: claude-opus-5
+      api_key: 'env://ANTHROPIC_API_KEY'
+    coder:
+      provider: openai_compatible
+      model: qwen3-coder
+      base_url: 'http://ollama.lan:11434/v1'
+
+  agent:
+    adapter: llm
+    options:
+      role: planner
+      system: >-
+        You are working inside a Continuum sandbox on a checkout at /work.
+        Be concise and say what you are doing before you do it.
