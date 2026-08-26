@@ -56,3 +56,59 @@ jobs:
 
       - name: Run tests
         run: uv run pytest -q
+
+  # The Dockerfile and the Terraform cannot be validated in the dev container:
+  # there is no Docker daemon and no terraform binary there. These two jobs are
+  # the only place either gets checked, so a break shows up here or not at all.
+  image:
+    name: Build image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build (amd64 only, no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: continuum:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke-test the entrypoint
+        run: |
+          docker run --rm continuum:ci --help
+          # The phone client must actually be in the image. This is the check
+          # that would have caught it being unreachable for weeks.
+          docker run --rm --entrypoint sh continuum:ci -c \
+            'test -f "$CONTINUUM_WEB_ROOT/index.html"'
+
+  terraform:
+    name: Terraform validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Format check
+        run: terraform -chdir=deploy/terraform fmt -check -recursive
+
+      - name: Init (no backend, no providers downloaded beyond what validate needs)
+        run: terraform -chdir=deploy/terraform init -backend=false
+
+      - name: Validate
+        run: terraform -chdir=deploy/terraform validate
