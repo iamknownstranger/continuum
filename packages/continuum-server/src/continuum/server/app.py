@@ -25,6 +25,8 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
+import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -34,7 +36,15 @@ from continuum.core.bus import Lagged
 from continuum.core.spec import Environment, SpecError
 from continuum.providers.registry import available as available_providers
 from continuum.providers.registry import get_provider
-from fastapi import Body, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import (
+    Body,
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -42,7 +52,26 @@ from .service import ControlPlane, SessionNotFound
 
 log = logging.getLogger("continuum.app")
 
-WEB_ROOT = Path(__file__).resolve().parents[4] / "clients" / "web"
+def _find_web_root() -> Path | None:
+    """Locate the bundled phone client.
+
+    Found by searching upward for ``clients/web/index.html`` rather than by
+    counting parent directories. The distance from this file to the repo root
+    differs between a source checkout, an editable install and a wheel, and an
+    off-by-one fails *silently*: the server just serves a placeholder and the
+    phone client quietly stops existing. Searching cannot be off by one.
+    """
+    override = os.environ.get("CONTINUUM_WEB_ROOT")
+    if override:
+        return Path(override)
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "clients" / "web"
+        if (candidate / "index.html").is_file():
+            return candidate
+    return None
+
+
+WEB_ROOT = _find_web_root()
 
 
 class CreateSession(BaseModel):
@@ -64,8 +93,45 @@ class LeaseAction(BaseModel):
     ttl_seconds: int | None = None
 
 
-def create_app(control: ControlPlane | None = None, *, root: str | Path = ".") -> FastAPI:
+def _bearer_token(header: str | None) -> str | None:
+    """Pull the token out of ``Authorization: Bearer <token>``, or nothing."""
+    if not header:
+        return None
+    scheme, _, value = header.partition(" ")
+    return value if scheme.lower() == "bearer" and value else None
+
+
+def _token_matches(supplied: str | None, expected: str) -> bool:
+    """Constant-time token comparison that cannot be made to raise.
+
+    ``secrets.compare_digest`` rejects str arguments containing non-ASCII with
+    a TypeError, so comparing raw header text would let an unauthenticated
+    caller turn a bad token into a 500. Comparing UTF-8 bytes keeps the
+    constant-time guarantee and always answers the question asked.
+    """
+    if not supplied:
+        return False
+    return secrets.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
+
+
+def create_app(
+    control: ControlPlane | None = None,
+    *,
+    root: str | Path = ".",
+    auth_token: str | None = None,
+) -> FastAPI:
     control = control or ControlPlane(root)
+
+    if auth_token:
+        log.info("bearer-token auth is enabled; /v1/* requires it")
+    else:
+        # Not an error -- this is the default for local dev -- but it is the
+        # one line most likely to matter if this process ends up reachable
+        # from somewhere it shouldn't.
+        log.warning(
+            "no auth token configured (CONTINUUM_AUTH_TOKEN); /v1/* accepts "
+            "requests from anyone who can reach this process"
+        )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -81,6 +147,19 @@ def create_app(control: ControlPlane | None = None, *, root: str | Path = ".") -
         lifespan=lifespan,
     )
     app.state.control = control
+
+    @app.middleware("http")
+    async def _require_bearer_token(request: Request, call_next: Any) -> Any:
+        # /health is deliberately exempt -- load balancers and `docker
+        # healthcheck` hit it, and it has nothing worth protecting. Everything
+        # else under /v1/ (including the phone client's own API calls) is in
+        # scope. The attach WebSocket is a different ASGI scope type and never
+        # passes through HTTP middleware, so it is checked separately below.
+        if auth_token and request.url.path.startswith("/v1/"):
+            supplied = _bearer_token(request.headers.get("authorization"))
+            if not _token_matches(supplied, auth_token):
+                return JSONResponse({"detail": "missing or invalid bearer token"}, status_code=401)
+        return await call_next(request)
 
     # -- meta ------------------------------------------------------------
 
@@ -207,6 +286,19 @@ def create_app(control: ControlPlane | None = None, *, root: str | Path = ".") -
     @app.websocket("/v1/sessions/{session_id}/attach")
     async def attach(websocket: WebSocket, session_id: str) -> None:
         await websocket.accept()
+
+        if auth_token:
+            # Browsers cannot set headers on a WebSocket handshake, so the
+            # query string is the only way a browser client can present a
+            # token; non-browser clients (the CLI, tests) may use either.
+            supplied = websocket.query_params.get("token") or _bearer_token(
+                websocket.headers.get("authorization")
+            )
+            if not _token_matches(supplied, auth_token):
+                await websocket.send_json({"t": "error", "error": "missing or invalid token"})
+                await websocket.close(code=4401)
+                return
+
         device = websocket.query_params.get("device", "dev_anonymous")
         try:
             last_seq = int(websocket.query_params.get("last_seq", "0"))
@@ -278,10 +370,11 @@ def create_app(control: ControlPlane | None = None, *, root: str | Path = ".") -
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> HTMLResponse:
-        page = WEB_ROOT / "index.html"
-        if not page.exists():  # pragma: no cover - packaging fallback
-            return HTMLResponse("<h1>Continuum</h1><p>Web client not bundled.</p>")
-        return HTMLResponse(page.read_text())
+        if WEB_ROOT is None:  # pragma: no cover - packaging fallback
+            return HTMLResponse(
+                "<h1>Continuum</h1><p>Web client not bundled. Set CONTINUUM_WEB_ROOT.</p>"
+            )
+        return HTMLResponse((WEB_ROOT / "index.html").read_text())
 
     @app.get("/manifest.webmanifest")
     async def manifest() -> JSONResponse:

@@ -103,6 +103,19 @@
   <p class="hint" id="pairError"></p>
 </section>
 
+<section id="auth" hidden>
+  <h2>Enter access token</h2>
+  <p class="hint">
+    This control plane requires a token. Ask whoever runs it, or look for
+    <code>CONTINUUM_AUTH_TOKEN</code> on the server.
+  </p>
+  <div class="row" style="margin-top:14px">
+    <input id="authToken" type="password" placeholder="token" autocomplete="off"
+           spellcheck="false" enterkeyhint="go">
+    <button id="authSubmit">Save</button>
+  </div>
+</section>
+
 <section id="picker" hidden>
   <h2>Pick up a session</h2>
   <div id="sessions"></div>
@@ -152,22 +165,35 @@ const DEVICE = (() => {
 // which paired host to forward to. Served directly by a control plane, there
 // is nothing to pair and this stays null.
 const TOKEN_KEY = "continuum.deviceToken";
+// The control plane's own bearer token (CONTINUUM_AUTH_TOKEN on the server).
+// Independent of the relay device token above -- a deployment may sit behind
+// a relay, require its own bearer token, or both at once, so both are kept
+// and both are sent.
+const AUTH_TOKEN_KEY = "continuum.authToken";
 const store = {
   get token() { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } },
   set token(v) {
     try { v ? localStorage.setItem(TOKEN_KEY, v) : localStorage.removeItem(TOKEN_KEY); }
     catch { /* private mode: pairing just won't persist */ }
   },
+  get authToken() { try { return localStorage.getItem(AUTH_TOKEN_KEY); } catch { return null; } },
+  set authToken(v) {
+    try { v ? localStorage.setItem(AUTH_TOKEN_KEY, v) : localStorage.removeItem(AUTH_TOKEN_KEY); }
+    catch { /* private mode: the token just won't persist */ }
+  },
 };
 
 const state = { sessionId: null, lastSeq: 0, token: null, holder: null, ws: null, backoff: 1000 };
 
 function apiHeaders() {
-  return store.token ? { "x-continuum-device-token": store.token } : {};
+  const headers = {};
+  if (store.token) headers["x-continuum-device-token"] = store.token;
+  if (store.authToken) headers["Authorization"] = `Bearer ${store.authToken}`;
+  return headers;
 }
 
 function show(section) {
-  for (const id of ["pairing", "picker"]) $(id).hidden = id !== section;
+  for (const id of ["pairing", "auth", "picker"]) $(id).hidden = id !== section;
   if (section) { $("log").hidden = true; $("composer").hidden = true; $("role").hidden = true; }
 }
 
@@ -242,9 +268,14 @@ async function loadSessions() {
   try {
     const res = await fetch("/v1/sessions", { headers: apiHeaders() });
     if (res.status === 401) {
-      // Served by a relay we have not paired with yet.
-      show("pairing");
-      setStatus("not paired");
+      // Two different things say 401 here: a relay we have not paired with
+      // (its device-token check), or the control plane's own bearer token.
+      // The relay's rejection body always mentions "device token"; anything
+      // else is the control plane asking for a token of its own.
+      const body = await res.json().catch(() => ({}));
+      const needsPairing = (body.detail || "").includes("device token");
+      show(needsPairing ? "pairing" : "auth");
+      setStatus(needsPairing ? "not paired" : "token required");
       return;
     }
     show("picker");
@@ -280,10 +311,14 @@ function openSession(id) {
 
 function attachUrl() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const inner = `/v1/sessions/${state.sessionId}/attach`
-              + `?device=${encodeURIComponent(DEVICE)}&last_seq=${state.lastSeq}`;
+  let inner = `/v1/sessions/${state.sessionId}/attach`
+            + `?device=${encodeURIComponent(DEVICE)}&last_seq=${state.lastSeq}`;
+  // A WebSocket handshake carries no custom headers, so the control plane's
+  // bearer token travels as a query parameter here, same as on the CLI side.
+  if (store.authToken) inner += `&token=${encodeURIComponent(store.authToken)}`;
   // Through a relay the real path is a parameter; the relay opens it against
-  // the paired control plane on our behalf.
+  // the paired control plane on our behalf -- `inner`, token and all, arrives
+  // there unchanged.
   return store.token
     ? `${proto}://${location.host}/relay/attach`
       + `?device_token=${encodeURIComponent(store.token)}&path=${encodeURIComponent(inner)}`
@@ -326,8 +361,15 @@ function connect() {
     }
   };
 
-  ws.onclose = () => {
+  ws.onclose = (evt) => {
     if (!state.sessionId) return;
+    if (evt.code === 4401) {
+      // Bad or missing token -- retrying with the same one would just loop.
+      state.sessionId = null;
+      show("auth");
+      setStatus("token required");
+      return;
+    }
     setStatus(`reattaching in ${Math.round(state.backoff / 1000)}s…`);
     setTimeout(connect, state.backoff);
     state.backoff = Math.min(state.backoff * 2, 30000);
@@ -394,6 +436,16 @@ async function redeem() {
 
 $("pair").onclick = redeem;
 $("code").addEventListener("keydown", (e) => { if (e.key === "Enter") redeem(); });
+
+function saveAuthToken() {
+  const value = $("authToken").value.trim();
+  if (!value) return;
+  store.authToken = value;
+  $("authToken").value = "";
+  loadSessions();
+}
+$("authSubmit").onclick = saveAuthToken;
+$("authToken").addEventListener("keydown", (e) => { if (e.key === "Enter") saveAuthToken(); });
 
 loadSessions();
 </script>

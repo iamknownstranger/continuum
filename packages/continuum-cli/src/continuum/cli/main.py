@@ -251,6 +251,12 @@ def run(
     detach: bool = typer.Option(
         False, "--detach", "-d", help="Start the session and return (needs --server)."
     ),
+    token: str = typer.Option(
+        None,
+        "--token",
+        envvar="CONTINUUM_TOKEN",
+        help="Bearer token, if the control plane requires one.",
+    ),
 ) -> None:
     """Start an agent session in this environment.
 
@@ -263,7 +269,9 @@ def run(
     device, _ = device_identity()
 
     if server:
-        _run_on_server(env, task=task, provider=provider, server=server, detach=detach)
+        _run_on_server(
+            env, task=task, provider=provider, server=server, detach=detach, token=token
+        )
         return
 
     if detach:
@@ -305,16 +313,24 @@ def run(
 
 
 def _run_on_server(
-    env: Environment, *, task: str, provider: str, server: str, detach: bool
+    env: Environment,
+    *,
+    task: str,
+    provider: str,
+    server: str,
+    detach: bool,
+    token: str | None = None,
 ) -> None:
     """Create the session on a control plane, then optionally attach to it."""
     import httpx
 
     base = server.rstrip("/")
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
         response = httpx.post(
             f"{base}/v1/sessions",
             json={"spec": env.to_yaml(), "task": task, "provider": provider},
+            headers=headers,
             timeout=60,
         )
         response.raise_for_status()
@@ -339,15 +355,21 @@ def _run_on_server(
         )
         return
 
-    attach(session_id=session_id, server=base, from_seq=0, observe=False)
+    attach(session_id=session_id, server=base, from_seq=0, observe=False, token=token)
 
 
 @app.command("ls")
 def list_sessions(
     server: str = typer.Option(None, "--server", "-s", help="Control plane URL."),
+    token: str = typer.Option(
+        None,
+        "--token",
+        envvar="CONTINUUM_TOKEN",
+        help="Bearer token, if the control plane requires one.",
+    ),
 ) -> None:
     """List sessions."""
-    rows = _fetch_sessions(server)
+    rows = _fetch_sessions(server, token)
     if not rows:
         console.print("[dim]no sessions yet[/dim]")
         return
@@ -364,11 +386,12 @@ def list_sessions(
     console.print(table)
 
 
-def _fetch_sessions(server: str | None) -> list[dict[str, Any]]:
+def _fetch_sessions(server: str | None, token: str | None = None) -> list[dict[str, Any]]:
     if server:
         import httpx
 
-        response = httpx.get(f"{server.rstrip('/')}/v1/sessions", timeout=10)
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        response = httpx.get(f"{server.rstrip('/')}/v1/sessions", headers=headers, timeout=10)
         response.raise_for_status()
         return response.json()["sessions"]
     return ControlPlane(".").list_sessions()
@@ -386,6 +409,12 @@ def attach(
     observe: bool = typer.Option(
         False, "--observe", help="Attach read-only; do not request the driver lease."
     ),
+    token: str = typer.Option(
+        None,
+        "--token",
+        envvar="CONTINUUM_TOKEN",
+        help="Bearer token, if the control plane requires one.",
+    ),
 ) -> None:
     """Attach to a running session from this device.
 
@@ -395,7 +424,13 @@ def attach(
     """
     device, label = device_identity()
     client = AttachClient(
-        server, session_id, device, last_seq=from_seq, console=console, drive=not observe
+        server,
+        session_id,
+        device,
+        last_seq=from_seq,
+        console=console,
+        drive=not observe,
+        token=token,
     )
     console.print(f"[dim]attaching as {label} ({device})[/dim]")
     try:
@@ -471,24 +506,34 @@ def serve(
     host: str = typer.Option("127.0.0.1", "--host"),
     port: int = typer.Option(8080, "--port"),
     root: Path = typer.Option(Path("."), "--root", help="State and journal directory."),
+    auth_token: str = typer.Option(
+        None,
+        "--auth-token",
+        envvar="CONTINUUM_AUTH_TOKEN",
+        help="Bearer token required on every /v1/* request. Unset trusts whoever can reach it.",
+    ),
 ) -> None:
     """Run the control plane, so other devices can attach.
 
-    Bind to 127.0.0.1 unless you have put authentication in front of this; the
-    control plane in this build trusts whoever can reach it.
+    Bind to 127.0.0.1, or set --auth-token, unless you have put authentication
+    in front of this yourself; without one, the control plane trusts whoever
+    can reach it.
     """
     import uvicorn
     from continuum.server.app import create_app
 
-    if host not in ("127.0.0.1", "localhost", "::1"):
+    if host not in ("127.0.0.1", "localhost", "::1") and not auth_token:
         err.print(
             f"[bold yellow]warning:[/bold yellow] binding to {host} exposes this control "
-            "plane to your network with no authentication."
+            "plane to your network with no authentication. Set --auth-token or "
+            "CONTINUUM_AUTH_TOKEN, or put a trusted proxy in front of it."
         )
 
     console.print(f"[green]control plane on http://{host}:{port}[/green]")
     console.print(f"[dim]phone client: http://{host}:{port}/[/dim]")
-    uvicorn.run(create_app(root=root), host=host, port=port, log_level="info")
+    uvicorn.run(
+        create_app(root=root, auth_token=auth_token), host=host, port=port, log_level="info"
+    )
 
 
 relay_app = typer.Typer(help="Reach a control plane that is behind NAT.", no_args_is_help=True)

@@ -8,13 +8,15 @@ build/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
-uv.lock
 
 # Continuum local state -- machine-specific, never committed.
 .continuum/
 *.continuum-bundle
 
-# The lockfile IS committed; see docs/lockfile.md
+# Both lockfiles ARE committed. uv.lock pins this project's own dependencies
+# and continuum.lock pins a realised agent environment; in each case the whole
+# point is that another machine resolves to the same thing. The container
+# build does `uv sync --frozen`, which needs uv.lock present.
 !continuum.lock
 
 node_modules/
