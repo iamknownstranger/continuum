@@ -12,6 +12,11 @@ dependencies = [
     "websockets>=13.0",
 ]
 
+[project.optional-dependencies]
+# The Anthropic backend uses the official SDK. It is optional so that an
+# on-prem, OpenAI-compatible-only deployment carries no vendor dependency.
+anthropic = ["anthropic>=0.40"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
