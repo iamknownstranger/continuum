@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Manual trigger, so a run can be started without inventing a commit when
+  # an event is missed (a repo rename, for instance, can drop one).
+  workflow_dispatch:
 
 permissions:
   contents: read
