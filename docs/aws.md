@@ -4,6 +4,67 @@ A single small EC2 instance runs the control plane, the relay and a TLS front
 end. This is sized for an account with **$100 of credits**, so the cost is
 stated up front and the guardrails are part of the Terraform.
 
+## Already have an instance? Start here
+
+If you created the EC2 box by hand, Terraform's bootstrap never ran. One
+command sets it up:
+
+```bash
+ssh -i your-key.pem ec2-user@YOUR_IP     # or ubuntu@YOUR_IP on an Ubuntu AMI
+curl -fsSL https://raw.githubusercontent.com/iamknownstranger/continuum/main/deploy/bootstrap.sh | sudo bash
+```
+
+It installs Docker, clones the repo, generates your tokens, and starts the
+stack behind HTTPS. It prints the URL and the auth token when it finishes.
+
+**You do not need a domain.** The script turns your public IP into a real DNS
+name using [sslip.io](https://sslip.io) — `52.14.203.7` becomes
+`52-14-203-7.sslip.io` — which is a genuine hostname, so Let's Encrypt issues
+a genuine certificate and your phone shows a padlock rather than a warning.
+
+### Open the ports first
+
+This is the one step people miss, and the failure looks like a hang rather
+than an error. Let's Encrypt needs port 80 to validate; your phone needs 443.
+
+```bash
+aws ec2 authorize-security-group-ingress --group-id sg-XXXX \
+  --protocol tcp --port 80 --cidr 0.0.0.0/0
+aws ec2 authorize-security-group-ingress --group-id sg-XXXX \
+  --protocol tcp --port 443 --cidr 0.0.0.0/0
+```
+
+Or in the console: EC2 → Security Groups → your group → Inbound rules → add
+HTTP (80) and HTTPS (443) from `0.0.0.0/0`.
+
+### First build is slow
+
+Five to ten minutes on a `t4g.small`. Two ARM cores resolving a five-package
+`uv` workspace is the bulk of it. The script adds 2 GB of swap first, because
+2 GiB of RAM is where that build occasionally gets OOM-killed.
+
+### If you just want to see it work
+
+Skip TLS entirely and hit the box on port 8080:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/iamknownstranger/continuum/main/deploy/bootstrap.sh \
+  | sudo NO_TLS=1 bash
+```
+
+Open port 8080 in the security group instead of 80/443. Your token then
+crosses the internet in clear text — fine for a throwaway smoke test, not for
+anything you leave running.
+
+### A note on cost
+
+`t4g.small` is not free tier — the Graviton free trial ended in December 2025.
+It runs about $12/month plus ~$2.40 for the disk. `t4g.micro` *is* covered by
+the 12-month free tier if your account is new enough, but 1 GiB of RAM is
+tight for building the image; build on `t4g.small`, then downsize if you want.
+
+---
+
 ## What it costs
 
 `us-east-1`, on-demand, one `t4g.small`. Prices are indicative — check the
