@@ -21,6 +21,7 @@ numbers are monotonic and gap-free. A gap is not.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -256,7 +257,8 @@ def create_app(control: ControlPlane | None = None, *, root: str | Path = ".") -
             with contextlib.suppress(Exception):
                 await websocket.send_json({"t": "lagged", "last_seq": exc.last_seq})
                 await websocket.close(code=4429)
-        except WebSocketDisconnect:
+        except (WebSocketDisconnect, asyncio.CancelledError):
+            # A client hanging up, or the server shutting down, is ordinary.
             pass
         except Exception:  # pragma: no cover - defensive
             log.exception("attach failed for %s", session_id)
@@ -295,7 +297,6 @@ def _reader_task(
     websocket: WebSocket, control: ControlPlane, session_id: str, device: str
 ) -> Any:
     """Handle client->server frames concurrently with the event stream."""
-    import asyncio
 
     async def run() -> None:
         while True:
