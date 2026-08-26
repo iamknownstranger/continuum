@@ -1,0 +1,36 @@
+# Copy this file to terraform.tfvars and fill in the values below.
+# terraform.tfvars is gitignored — never commit real secrets in it.
+
+aws_region  = "us-east-1"
+name_prefix = "continuum"
+
+# Your current public IP, /32. Find it with `curl -s ifconfig.me`.
+# Required — there is no default, and it is validated to reject 0.0.0.0/0.
+# If you don't have a stable IP, set this to a CIDR you trust for now and
+# rely on ssm_connect_command (see outputs) instead of SSH day to day.
+ssh_cidr = "203.0.113.4/32"
+
+# Leave empty to skip SSH entirely and use SSM Session Manager only.
+key_name = ""
+
+repo_url = "https://github.com/iamknownstranger/continue.git"
+git_ref  = "main"
+
+# Your domain, once you have pointed its A record at the output public_ip.
+domain_name      = "continuum.example.com"
+caddy_acme_email = "you@example.com"
+
+# Secrets — leave these in terraform.tfvars (gitignored), never in
+# terraform.tfvars.example or in version control.
+anthropic_api_key     = "sk-ant-..."
+openai_api_key        = ""
+# Bearer token the control plane requires on /v1/* and the attach WebSocket.
+# Without this, anyone who can reach the box can drive your agent.
+#   openssl rand -hex 32
+continuum_auth_token = ""
+
+continuum_relay_token = ""
+
+# AWS Budgets guardrail: alerts at 50% and 80% of this, to this address.
+budget_limit_usd   = 20
+budget_alert_email = "you@example.com"

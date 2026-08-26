@@ -1,0 +1,113 @@
+# Continuum, single-box deployment: control plane + relay + Caddy (TLS).
+#
+# Usage: see deploy/README.md. Short version:
+#   cp deploy/.env.example deploy/.env   # fill it in
+#   cd deploy && docker compose up -d --build
+#
+# Build context is the repo root (".."), because deploy/Dockerfile needs
+# packages/, pyproject.toml, uv.lock and clients/web, all siblings of deploy/.
+
+services:
+  control-plane:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: continuum-control-plane:local
+    command: ["serve", "--host", "0.0.0.0", "--port", "8080", "--root", "/data"]
+    environment:
+      # Fixed contract: the control plane's HTTP auth token. Required.
+      CONTINUUM_AUTH_TOKEN: ${CONTINUUM_AUTH_TOKEN:?set CONTINUUM_AUTH_TOKEN in deploy/.env}
+      # Optional: only needed if agentenv.yaml binds a role to the
+      # `anthropic` provider (the default template's `planner` role does).
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      # Journal + session state (StateStore writes a `.continuum/` directory
+      # under --root). Named so it survives `docker compose down` and image
+      # rebuilds; only `down -v` or an explicit `docker volume rm` erases it.
+      - continuum-state:/data
+      #
+      # --- the docker.sock mount, and what it actually grants -------------
+      # The control plane's `docker` provider spawns agent sandboxes as
+      # sibling containers by shelling out to the `docker` CLI, which talks
+      # to whatever /var/run/docker.sock points at. Bind-mounting the host's
+      # socket in is the only way to make that reach the *host's* daemon
+      # instead of a daemon-less container.
+      #
+      # This is NOT a sandboxed capability grant. Anything that can open this
+      # socket can launch a privileged container, bind-mount the host root
+      # filesystem into it, and read/write the host as root. A process with
+      # access to this socket is root-equivalent on the host, full stop.
+      # There is no docker-native way to hand out "spawn containers" without
+      # also handing out "own this machine". Only run this if you trust
+      # everything continuum-server will execute here -- specs, adapters, and
+      # whatever a session's agent decides to do with `docker` provider
+      # sandboxes.
+      - /var/run/docker.sock:/var/run/docker.sock
+    # Deliberately root, not the image's default `continuum` user: this
+    # container needs read/write on the socket above, whose owning group's
+    # GID differs host to host, and matching it at build time isn't possible.
+    # Running as root here does not meaningfully widen what this container
+    # can already do to the host once it holds that socket -- see the comment
+    # on the mount. If you don't need the `docker` provider, you can drop
+    # both the mount and this `user: root` line and keep the image's non-root
+    # user.
+    user: root
+    restart: unless-stopped
+    healthcheck:
+      # /health is unauthenticated by design (it reports liveness + session
+      # count, nothing else), so no token is needed here.
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    expose:
+      - "8080"
+
+  relay:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: continuum-relay:local
+    command: ["relay", "serve", "--host", "0.0.0.0", "--port", "8090"]
+    environment:
+      # Fixed contract: shared secret control planes present when they
+      # register (`continuum relay connect --host-token`). Required.
+      CONTINUUM_RELAY_TOKEN: ${CONTINUUM_RELAY_TOKEN:?set CONTINUUM_RELAY_TOKEN in deploy/.env}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8090/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    expose:
+      - "8090"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"     # ACME HTTP-01 challenge + HTTP->HTTPS redirect
+      - "443:443"
+      - "443:443/udp"  # HTTP/3
+    environment:
+      CONTINUUM_DOMAIN: ${CONTINUUM_DOMAIN:?set CONTINUUM_DOMAIN in deploy/.env}
+      CONTINUUM_ACME_EMAIL: ${CONTINUUM_ACME_EMAIL:?set CONTINUUM_ACME_EMAIL in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Let's Encrypt certs/keys and Caddy's own state. Named so a container
+      # replacement doesn't re-issue a certificate against Let's Encrypt's
+      # rate limits.
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      control-plane:
+        condition: service_healthy
+      relay:
+        condition: service_healthy
+
+volumes:
+  continuum-state:
+  caddy-data:
+  caddy-config:

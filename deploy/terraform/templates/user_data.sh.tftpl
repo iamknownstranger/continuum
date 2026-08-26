@@ -1,0 +1,76 @@
+#!/bin/bash
+# Rendered by Terraform (templatefile) and run once at first boot via EC2
+# user_data. Logs go to /var/log/continuum-user-data.log so you can inspect
+# a failed bring-up over SSM without waiting on cloud-init timing:
+#   aws ssm start-session --target <instance-id>
+#   sudo cat /var/log/continuum-user-data.log
+set -euxo pipefail
+
+exec > >(tee /var/log/continuum-user-data.log) 2>&1
+
+dnf update -y
+dnf install -y docker git
+
+systemctl enable docker
+systemctl start docker
+usermod -aG docker ec2-user || true
+
+# The SSM agent ships preinstalled and enabled on Amazon Linux 2023; make
+# sure it is actually running so `aws ssm start-session` works immediately.
+systemctl enable amazon-ssm-agent --now || true
+
+# docker-compose-plugin is not always present in the AL2023 repos this
+# instance was built from. Try the package first, fall back to the static
+# binary published by the compose project (arch-aware: this AMI is arm64).
+mkdir -p /usr/libexec/docker/cli-plugins
+if ! dnf install -y docker-compose-plugin; then
+  COMPOSE_VERSION="v2.29.7"
+  ARCH="$(uname -m)"
+  curl -fsSL "https://github.com/docker/compose/releases/download/$${COMPOSE_VERSION}/docker-compose-linux-$${ARCH}" \
+    -o /usr/libexec/docker/cli-plugins/docker-compose
+  chmod +x /usr/libexec/docker/cli-plugins/docker-compose
+fi
+
+APP_DIR=/opt/continuum
+if [ -d "$APP_DIR/.git" ]; then
+  git -C "$APP_DIR" fetch --depth 1 origin "${git_ref}"
+  git -C "$APP_DIR" checkout "${git_ref}"
+  git -C "$APP_DIR" reset --hard "origin/${git_ref}"
+else
+  rm -rf "$APP_DIR"
+  git clone --branch "${git_ref}" --depth 1 "${repo_url}" "$APP_DIR"
+fi
+
+cd "$APP_DIR/deploy"
+
+# deploy/.env.example ships from the same repo (owned by the docker-compose
+# bring-up, not this template); seed .env from it, then overlay the secrets
+# and settings Terraform was given so redeploys stay idempotent.
+if [ -f .env.example ] && [ ! -f .env ]; then
+  cp .env.example .env
+fi
+touch .env
+
+set_env() {
+  key="$1"
+  value="$2"
+  if grep -q "^$${key}=" .env 2>/dev/null; then
+    sed -i "s|^$${key}=.*|$${key}=$${value}|" .env
+  else
+    echo "$${key}=$${value}" >> .env
+  fi
+}
+
+set_env "ANTHROPIC_API_KEY" "${anthropic_api_key}"
+set_env "OPENAI_API_KEY" "${openai_api_key}"
+set_env "CONTINUUM_RELAY_TOKEN" "${continuum_relay_token}"
+set_env "CONTINUUM_AUTH_TOKEN" "${continuum_auth_token}"
+set_env "CONTINUUM_DOMAIN" "${domain_name}"
+set_env "CONTINUUM_ACME_EMAIL" "${caddy_acme_email}"
+
+chmod 600 .env
+
+docker compose pull || true
+docker compose up -d --build
+
+echo "continuum: user_data complete"

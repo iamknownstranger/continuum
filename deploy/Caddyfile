@@ -1,0 +1,67 @@
+# TLS front end for a single-box Continuum deployment.
+#
+# Caddy obtains and renews a Let's Encrypt certificate automatically; there is
+# no certbot step and no cron job. It needs port 80 reachable for the ACME
+# HTTP-01 challenge, which is why compose publishes 80 as well as 443.
+#
+# Two topologies are served from one domain, and it is worth being clear about
+# which is which:
+#
+#   (a) Control plane ON this box. Your phone talks to /v1/* and the attach
+#       WebSocket here directly. The relay is NOT involved and is not needed.
+#
+#   (b) Control plane on your laptop, behind NAT. It dials out to /relay/host
+#       on this box; your phone talks to /relay/* here and the relay forwards.
+#
+# Both are live at once. Which one you use is decided by where you run
+# `continuum serve`, not by anything configured here.
+
+{
+	email {$CONTINUUM_ACME_EMAIL}
+}
+
+{$CONTINUUM_DOMAIN} {
+	encode zstd gzip
+
+	# Caddy upgrades WebSockets natively -- do NOT add nginx-style
+	# Connection/Upgrade header juggling here. Doing so breaks it.
+
+	# --- topology (b): the relay ---------------------------------------
+	# Ordered first because /relay/* is the more specific prefix.
+	handle /relay/* {
+		reverse_proxy relay:8090
+	}
+
+	# --- topology (a): the control plane -------------------------------
+	# /v1/* is the REST API and the attach WebSocket. It is authenticated
+	# by the control plane itself (bearer token); Caddy deliberately does
+	# not add a second auth layer, so there is exactly one place to look
+	# when a request is refused.
+	handle /v1/* {
+		reverse_proxy control-plane:8080
+	}
+
+	handle /health {
+		reverse_proxy control-plane:8080
+	}
+
+	# Everything else is the phone client (the PWA) and its manifest.
+	handle {
+		reverse_proxy control-plane:8080
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options    "nosniff"
+		Referrer-Policy           "no-referrer"
+		# The PWA is self-contained: no CDN, no external fonts, no inline
+		# frames. Nothing here needs relaxing for it to work.
+		Content-Security-Policy   "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss://{$CONTINUUM_DOMAIN}; frame-ancestors 'none'"
+		-Server
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}
