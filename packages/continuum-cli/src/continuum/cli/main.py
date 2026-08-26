@@ -491,6 +491,86 @@ def serve(
     uvicorn.run(create_app(root=root), host=host, port=port, log_level="info")
 
 
+relay_app = typer.Typer(help="Reach a control plane that is behind NAT.", no_args_is_help=True)
+app.add_typer(relay_app, name="relay")
+
+
+@relay_app.command("serve")
+def relay_serve(
+    host: str = typer.Option("0.0.0.0", "--host"),  # noqa: S104 - a relay is meant to be public
+    port: int = typer.Option(8090, "--port"),
+    token: str = typer.Option(
+        None,
+        "--host-token",
+        envvar="CONTINUUM_RELAY_TOKEN",
+        help="Shared secret control planes must present to register.",
+    ),
+) -> None:
+    """Run a relay. Put this somewhere both your machine and your phone reach.
+
+    The relay forwards traffic in clear; it is not end-to-end encrypted, so its
+    operator can read session transcripts. Run your own.
+    """
+    import uvicorn
+    from continuum.server.relay import create_relay_app
+
+    if not token:
+        err.print(
+            "[bold yellow]warning:[/bold yellow] no --host-token, so anyone who can reach "
+            "this relay can register a control plane on it."
+        )
+    console.print(f"[green]relay on http://{host}:{port}[/green]")
+    uvicorn.run(create_relay_app(host_token=token), host=host, port=port, log_level="info")
+
+
+@relay_app.command("connect")
+def relay_connect(
+    relay: str = typer.Argument(..., help="Relay URL, e.g. https://relay.example.com"),
+    local: str = typer.Option("http://127.0.0.1:8080", "--local", help="Your control plane."),
+    name: str = typer.Option(None, "--name", help="How this host appears when pairing."),
+    token: str = typer.Option(None, "--host-token", envvar="CONTINUUM_RELAY_TOKEN"),
+) -> None:
+    """Link this machine's control plane to a relay and print a pairing code."""
+    from continuum.server.relay import RelayHost
+
+    _, label = device_identity()
+    connector = RelayHost(relay, local, name=name or label, token=token or "")
+
+    def show(code: str, expires_in: int) -> None:
+        console.print(f"\n  pairing code:  [bold green]{code}[/bold green]")
+        console.print(f"  [dim]valid for {expires_in // 60} minutes, single use[/dim]")
+        console.print(f"  [dim]open {relay} on your phone and enter it[/dim]\n")
+
+    connector.on_code = show
+    console.print(f"[green]linking {local} to {relay}[/green]")
+    console.print("[dim]Ctrl-C to unlink. Sessions keep running either way.[/dim]")
+    try:
+        asyncio.run(connector.run())
+    except KeyboardInterrupt:
+        console.print("\n[yellow]unlinked[/yellow]")
+
+
+@relay_app.command("pair")
+def relay_pair(
+    relay: str = typer.Argument(..., help="Relay URL."),
+    code: str = typer.Argument(..., help="The pairing code shown by `relay connect`."),
+) -> None:
+    """Redeem a pairing code and print the device token (for CLI use)."""
+    import httpx
+
+    try:
+        response = httpx.post(f"{relay.rstrip('/')}/relay/pair", json={"code": code}, timeout=15)
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        err.print(f"[bold red]pairing failed:[/bold red] {exc.response.text}")
+        raise typer.Exit(2) from exc
+
+    data = response.json()
+    console.print(f"[green]paired with {data['name']}[/green]")
+    console.print(f"  space:        {data['space']}")
+    console.print(f"  device token: {data['device_token']}")
+
+
 @app.command()
 def version() -> None:
     """Print versions."""

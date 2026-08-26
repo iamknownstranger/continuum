@@ -89,12 +89,26 @@
   <span id="status">connecting…</span>
 </header>
 
-<section id="picker">
+<section id="pairing" hidden>
+  <h2>Pair this device</h2>
+  <p class="hint">
+    Run <code>continuum relay connect &lt;this url&gt;</code> on your machine.
+    It prints a code; enter it here.
+  </p>
+  <div class="row" style="margin-top:14px">
+    <input id="code" placeholder="ABCD-1234" autocomplete="one-time-code"
+           autocapitalize="characters" spellcheck="false" enterkeyhint="go">
+    <button id="pair">Pair</button>
+  </div>
+  <p class="hint" id="pairError"></p>
+</section>
+
+<section id="picker" hidden>
   <h2>Pick up a session</h2>
   <div id="sessions"></div>
   <p class="hint" id="empty" hidden>
     No sessions yet. Start one on your machine:<br>
-    <code>continuum run "task" --server &lt;this url&gt; -d</code>
+    <code>continuum run "task" --server &lt;control plane&gt; -d</code>
   </p>
 </section>
 
@@ -133,7 +147,29 @@ const DEVICE = (() => {
   } catch { return "dev_web_ephemeral"; }
 })();
 
+// A device token is only present when this page is served by a *relay*: the
+// relay has no route of its own to your control plane, so it needs to know
+// which paired host to forward to. Served directly by a control plane, there
+// is nothing to pair and this stays null.
+const TOKEN_KEY = "continuum.deviceToken";
+const store = {
+  get token() { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } },
+  set token(v) {
+    try { v ? localStorage.setItem(TOKEN_KEY, v) : localStorage.removeItem(TOKEN_KEY); }
+    catch { /* private mode: pairing just won't persist */ }
+  },
+};
+
 const state = { sessionId: null, lastSeq: 0, token: null, holder: null, ws: null, backoff: 1000 };
+
+function apiHeaders() {
+  return store.token ? { "x-continuum-device-token": store.token } : {};
+}
+
+function show(section) {
+  for (const id of ["pairing", "picker"]) $(id).hidden = id !== section;
+  if (section) { $("log").hidden = true; $("composer").hidden = true; $("role").hidden = true; }
+}
 
 const KIND_CLASS = {
   "agent.message": "agent", "agent.thinking": "thinking", "input.submitted": "human",
@@ -204,7 +240,14 @@ async function loadSessions() {
   const list = $("sessions");
   list.innerHTML = "";
   try {
-    const res = await fetch("/v1/sessions");
+    const res = await fetch("/v1/sessions", { headers: apiHeaders() });
+    if (res.status === 401) {
+      // Served by a relay we have not paired with yet.
+      show("pairing");
+      setStatus("not paired");
+      return;
+    }
+    show("picker");
     const { sessions } = await res.json();
     $("empty").hidden = sessions.length > 0;
     for (const s of sessions) {
@@ -228,17 +271,27 @@ function openSession(id) {
   // lastSeq stays 0 on a fresh open: replaying the whole session is how you
   // arrive on a new device already knowing what happened.
   state.lastSeq = 0;
-  $("picker").hidden = true;
+  show(null);
   $("log").hidden = false;
   $("composer").hidden = false;
   $("log").innerHTML = "";
   connect();
 }
 
-function connect() {
+function attachUrl() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const url = `${proto}://${location.host}/v1/sessions/${state.sessionId}/attach`
-            + `?device=${encodeURIComponent(DEVICE)}&last_seq=${state.lastSeq}`;
+  const inner = `/v1/sessions/${state.sessionId}/attach`
+              + `?device=${encodeURIComponent(DEVICE)}&last_seq=${state.lastSeq}`;
+  // Through a relay the real path is a parameter; the relay opens it against
+  // the paired control plane on our behalf.
+  return store.token
+    ? `${proto}://${location.host}/relay/attach`
+      + `?device_token=${encodeURIComponent(store.token)}&path=${encodeURIComponent(inner)}`
+    : `${proto}://${location.host}${inner}`;
+}
+
+function connect() {
+  const url = attachUrl();
   setStatus("attaching…");
   const ws = new WebSocket(url);
   state.ws = ws;
@@ -310,12 +363,37 @@ $("release").onclick = () => send({ t: "lease", action: "release" });
 $("back").onclick = () => {
   state.sessionId = null;
   if (state.ws) state.ws.close();
-  $("picker").hidden = false;
-  $("log").hidden = true;
-  $("composer").hidden = true;
-  $("role").hidden = true;
+  show("picker");
   loadSessions();
 };
+
+async function redeem() {
+  const code = $("code").value.trim().toUpperCase();
+  if (!code) return;
+  $("pairError").textContent = "";
+  try {
+    const res = await fetch("/relay/pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      $("pairError").textContent = body.detail || "That code was not accepted.";
+      return;
+    }
+    const data = await res.json();
+    store.token = data.device_token;
+    $("code").value = "";
+    setStatus(`paired with ${data.name}`);
+    loadSessions();
+  } catch {
+    $("pairError").textContent = "Could not reach the relay.";
+  }
+}
+
+$("pair").onclick = redeem;
+$("code").addEventListener("keydown", (e) => { if (e.key === "Enter") redeem(); });
 
 loadSessions();
 </script>

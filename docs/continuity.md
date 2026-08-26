@@ -166,12 +166,41 @@ behind three firewalls, and it is why model calls route through the control
 plane: a sandbox with `--network none` can still use Claude, because it asks the
 control plane, which holds the credentials.
 
+## Reaching a control plane behind NAT
+
+Everything above assumes the device can open a socket to the control plane.
+Usually it cannot: the laptop is behind a router, the phone is on cellular, and
+no protocol design fixes that.
+
+So neither end listens. Both dial out to a **relay**, which pastes the halves
+together:
+
+```
+laptop ──outbound──► relay ◄──outbound── phone
+```
+
+The host connector (`RelayHost`) holds one long-lived socket to the relay and
+re-issues everything it receives as loopback requests to its own control plane —
+so the relay drives the real API rather than a reimplementation of it, and needs
+no knowledge of Continuum's protocol. It forwards two things: opaque WebSocket
+frames (multiplexed by channel id) and REST request/response pairs.
+
+Pairing is a device-code flow, because the alternative is people pasting tokens
+into the wrong window: the host asks the relay for a code, you read it to your
+phone, the phone redeems it for a device token bound to that host's space. Codes
+are single-use and expire in five minutes.
+
+**The relay can read everything.** It is a forwarding proxy, not an encrypted
+tunnel. Its operator sees session transcripts and driver input. Run your own.
+Genuine end-to-end encryption between device and control plane would need key
+exchange at pairing time and is not implemented — do not read the pairing flow
+as implying it.
+
 ## Known limits
 
-- **No relay.** Devices must be able to route to the control plane. The
-  NAT-traversal relay in the original design is not built, so today "from your
-  phone anywhere" means "from anywhere on your LAN, VPN or tunnel".
-- **No authentication.** The control plane trusts whoever reaches it.
+- **No authentication on the control plane itself.** The relay authenticates
+  hosts and devices; a control plane exposed directly trusts whoever reaches it.
+- **The relay is not end-to-end encrypted** (see above).
 - **Lease TTLs are wall-clock**, so a suspended laptop can lose its lease to
   expiry. That is the intended behaviour — the phone should be able to take
   over — but it means a laptop that resumes must re-acquire.

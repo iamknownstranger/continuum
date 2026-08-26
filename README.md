@@ -58,6 +58,31 @@ over**. You get the whole transcript replayed, then the live tail.
 > `continuum serve` has **no authentication** in this build. Bind it to
 > localhost, or put it behind a tunnel or reverse proxy you trust.
 
+### When your phone can't reach your laptop
+
+Usually it can't: your work machine is behind a router and a firewall. So
+neither side listens — both dial out to a relay in the middle.
+
+```bash
+# On a host both sides can reach (a VPS, say)
+uv run continuum relay serve --host-token <shared-secret>
+
+# On your work machine, alongside `continuum serve`
+uv run continuum relay connect https://relay.example.com --host-token <shared-secret>
+#
+#   pairing code:  QWER-4821
+#   valid for 5 minutes, single use
+```
+
+Open the relay's URL on your phone, type the code, and you are attached. Codes
+are short, single-use and short-lived, which is what makes them safe to read
+aloud.
+
+> The relay is a **forwarding proxy, not an encrypted tunnel**. Its operator can
+> read session transcripts and your input. Run your own, on a host you already
+> trust. End-to-end encryption between device and control plane is not
+> implemented.
+
 ---
 
 ## How continuity actually works
@@ -266,11 +291,10 @@ when not.
 
 Being explicit, because the gap between the architecture and this build matters:
 
-- **No authentication anywhere.** `continuum serve` trusts whoever reaches it.
-- **No relay.** Devices must reach the control plane directly (LAN, tunnel, or
-  VPN). The NAT-traversal relay described in the design is not implemented, so
-  "open it on your phone from anywhere" currently means "from anywhere that can
-  route to the host".
+- **No authentication on the control plane.** `continuum serve` trusts whoever
+  reaches it. The relay authenticates hosts (shared token) and devices (paired
+  tokens); the control plane behind it does not.
+- **The relay is not end-to-end encrypted.** It can read everything it forwards.
 - **Egress allowlists are not enforced** — they need a filtering proxy. `deny`
   with an empty allowlist *is* enforced on Docker. `plan` says which you get.
 - **Snapshots are filesystem-only.** No process memory, so no CRIU or microVM
