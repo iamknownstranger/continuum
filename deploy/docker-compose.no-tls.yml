@@ -1,0 +1,15 @@
+# Overlay for a quick smoke test with no TLS and no Caddy:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.no-tls.yml up -d control-plane
+#
+# The base file only `expose`s 8080 to the compose network, because normally
+# Caddy is the only thing that should reach it. This publishes it on the host
+# so you can hit http://<ip>:8080 directly.
+#
+# Your auth token then crosses the internet in clear text. Fine for a
+# five-minute smoke test on a throwaway box; not fine for anything you leave
+# running. Use the TLS path (the default) for that.
+services:
+  control-plane:
+    ports:
+      - "8080:8080"
