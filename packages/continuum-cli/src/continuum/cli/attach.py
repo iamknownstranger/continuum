@@ -63,16 +63,32 @@ def render(ev: dict[str, Any], *, console: Console, replayed: bool = False) -> N
 
 
 def _summarize(kind: str, payload: dict[str, Any]) -> str:
+    """A readable one-liner for events that carry no display text."""
     if kind.startswith("lease."):
         who = payload.get("device", "?")
         extra = f" (by {payload['by']})" if payload.get("by") else ""
         return f"{who}{extra}"
+    if kind == "attach.opened":
+        return f"{payload.get('device')} attached"
+    if kind == "attach.closed":
+        return f"{payload.get('device')} detached"
+    if kind == "session.created":
+        return f"{payload.get('environment')} on {payload.get('provider')}"
+    if kind == "session.started":
+        return f"agent started ({payload.get('adapter')})"
+    if kind == "session.finished":
+        return "agent finished"
+    if kind == "session.failed":
+        return f"agent failed: {payload.get('error', 'unknown')}"
+    if kind in ("session.quiesced", "session.resumed"):
+        at = payload.get("at_seq")
+        return f"at seq {at}" if at else ""
     if kind == "model.request":
         return f"role={payload.get('role')} messages={payload.get('messages')}"
     if kind == "snapshot.created":
         return f"at seq {payload.get('at_seq')} -> {payload.get('path')}"
-    if kind == "session.created":
-        return f"{payload.get('environment')} on {payload.get('provider')}"
+    if kind == "snapshot.restored":
+        return f"from {payload.get('from_provider')} to {payload.get('to_provider')}"
     return json.dumps(payload)[:120] if payload else ""
 
 

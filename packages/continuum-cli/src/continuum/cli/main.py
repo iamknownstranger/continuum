@@ -127,9 +127,10 @@ def validate(file: Path = typer.Option(None, "--file", "-f")) -> None:
     console.print(f"  environment: {env.metadata.name}")
     console.print(f"  digest:      {env.digest()}")
     console.print(f"  adapter:     {env.spec.agent.adapter}")
-    if env.spec.models:
-        for role, binding in env.spec.models.items():
-            console.print(f"  model[{role}]: {binding.provider}/{binding.model}")
+    for role, binding in env.spec.models.items():
+        # Square brackets are rich markup; a role name inside them would be
+        # parsed as a style tag and silently dropped.
+        console.print(f"  model {role}: {binding.provider}/{binding.model}")
 
 
 @app.command()

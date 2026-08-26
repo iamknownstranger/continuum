@@ -25,6 +25,8 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -64,16 +66,21 @@ class LeaseAction(BaseModel):
 
 def create_app(control: ControlPlane | None = None, *, root: str | Path = ".") -> FastAPI:
     control = control or ControlPlane(root)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        # Stop every supervisor subprocess on the way out; otherwise a restart
+        # leaves orphaned agents holding their sandboxes open.
+        await control.shutdown()
+
     app = FastAPI(
         title="Continuum control plane",
         version="0.1.0",
         summary="Portable, resumable environments for AI agents",
+        lifespan=lifespan,
     )
     app.state.control = control
-
-    @app.on_event("shutdown")
-    async def _shutdown() -> None:  # pragma: no cover - lifecycle
-        await control.shutdown()
 
     # -- meta ------------------------------------------------------------
 
